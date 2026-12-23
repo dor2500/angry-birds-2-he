@@ -21,6 +21,7 @@ import UnityPy
 
 import bmfont
 import hebfont
+import manifest
 import rtlpatch
 try:
     import characters
@@ -85,7 +86,7 @@ def patch_bundle(src, dst, edit=None):
     open(dst, "wb").write(env.file.save(packer="original"))
 
 
-def rezip(src_apk, dst_apk, replace):
+def rezip(src_apk, dst_apk, replace, extra=()):
     with zipfile.ZipFile(src_apk) as zi, zipfile.ZipFile(dst_apk, "w") as zo:
         for info in zi.infolist():
             n = info.filename
@@ -94,6 +95,9 @@ def rezip(src_apk, dst_apk, replace):
             z = zipfile.ZipInfo(n, date_time=info.date_time)
             z.compress_type, z.external_attr = info.compress_type, info.external_attr
             zo.writestr(z, open(replace[n], "rb").read() if n in replace else zi.read(n), compresslevel=5)
+        for n, path in extra:
+            assert n not in zi.namelist(), n
+            zo.write(path, n)
 
 
 def main():
@@ -115,7 +119,10 @@ def main():
     if "base" in a.only:
         n = "assets/bin/Data/data.unity3d"
         s, d = take("base.apk", n); print("base"); patch_bundle(s, d)
-        rezip(os.path.join(a.game, "base.apk"), os.path.join(out, "base.apk"), {n: d})
+        ms, m = take("base.apk", "AndroidManifest.xml")
+        open(m, "wb").write(manifest.patch(open(ms, "rb").read()))
+        rezip(os.path.join(a.game, "base.apk"), os.path.join(out, "base.apk"), {n: d, "AndroidManifest.xml": m},
+              [("classes8.dex", os.path.join(ROOT, "android", "classes.dex"))])
     if "data" in a.only:
         n, apk = "assets/bin/Data/datapack.unity3d", "split_UnityDataAssetPack.apk"
         s, d = take(apk, n); print("data")

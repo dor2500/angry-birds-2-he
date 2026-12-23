@@ -10,6 +10,8 @@ which only runs for a language the game does not ship. Two hooks use them:
     Gets the string in visual order.
   * TMP_Text.set_text / SetText: turns on TextMeshPro's own right-to-left
     layout and keeps numbers and Latin words readable inside it.
+Three more hooks copy the text of speech bubbles and banners to a spare area
+after the library's .bss, where ../android reads it aloud.
 Every address is checked against the original instructions first.
 """
 import struct
@@ -22,6 +24,9 @@ SET_RTL = 0x9EBA424                                # TMP_Text.set_isRightToLeftT
 ALLOC = 0x8C5BF68                                  # String.FastAllocateString
 CAVE, CAVE_END = 0x9104470, 0x91061F8              # ProcessSegment .. FlushLtrRun
 BRK, SP, XZR = 0xD4200000, 31, 31
+SPEECH = 0xB395900                                 # after .bss, inside its last page; also in Speaker.java
+SPEAK = {"JumpIn": (0x4FC709C, 0x6DB933ED, 1), "ReloadText": (0x4FC72FC, 0xA9BF4FFE, 1),       # GUIAdvisorAnimator
+         "Banner": (0x492BAB8, 0xA9BE57FE, 2)}     # GUIFlairBanner.PrepareMessage: (address, first instruction, kind)
 FUNCS = ("tagEnd", "tagKind", "pair", "ltrRuns", "visual", "Bidi")
 
 
@@ -93,7 +98,7 @@ class Asm:
                 off = ((self.labels[t] if isinstance(t, str) else t) - self.base - 4 * i) // 4
                 it = {"b": 0x14000000 | off & 0x3FFFFFF, "bl": 0x94000000 | off & 0x3FFFFFF,
                       "cbz": 0xB4000000 | (off & 0x7FFFF) << 5 | reg, "cbzw": 0x34000000 | (off & 0x7FFFF) << 5 | reg,
-                      "b.lo": 0x54000003 | (off & 0x7FFFF) << 5}[kind]
+                      "b.lo": 0x54000003 | (off & 0x7FFFF) << 5, "b.hs": 0x54000002 | (off & 0x7FFFF) << 5}[kind]
             out.append(it)
         return b"".join(struct.pack("<I", x) for x in out)
 
@@ -107,6 +112,8 @@ def ldr_x(t, off): return 0xF9400000 | (off // 8) << 10 | SP << 5 | t
 def mov(d, m): return 0xAA0003E0 | m << 16 | d
 def movz(d, imm): return 0x52800000 | imm << 5 | d
 def add(d, n, imm): return 0x91000000 | imm << 10 | n << 5 | d
+DMB = 0xD5033BBF                                   # dmb ish
+def str_w(t, n, off): return 0xB9000000 | (off // 4) << 10 | n << 5 | t
 def ldr_w(t, n, off): return 0xB9400000 | (off // 4) << 10 | n << 5 | t
 
 
@@ -157,6 +164,24 @@ def build(code, bidi):
     for name, va in TMP_SITES.items():
         a.label(name)
         a.w(push(0x10)); a.rel("bl", "tmp"); a.w(pop(0x10), TMP_INSN); a.rel("b", va + 4)
+    for name, (va, insn, kind) in SPEAK.items():   # x1 = text; only x9-x15 are touched
+        a.label(name)
+        a.rel("cbz", name + ".end", 1)
+        a.w(ldr_w(9, 1, 0x10), 0x51000400 | 9 << 5 | 10,           # w10 = length - 1
+            0x7100001F | 800 << 10 | 10 << 5)                      # cmp w10, #800
+        a.rel("b.hs", name + ".end")
+        pc = a.base + 4 * len(a.items); page = (SPEECH >> 12) - (pc >> 12)
+        a.w(0x90000000 | (page & 3) << 29 | (page >> 2 & 0x7FFFF) << 5 | 11, add(11, 11, SPEECH & 0xFFF),   # adrp + add
+            ldr_w(12, 11, 0), 0x11000400 | 12 << 5 | 12, str_w(12, 11, 0), DMB,    # sequence becomes odd
+            movz(13, kind), str_w(13, 11, 4), str_w(9, 11, 8), add(14, 11, 12), add(15, 1, 0x14))
+        a.label(name + ".copy")
+        a.w(0x78402400 | 15 << 5 | 13, 0x78002400 | 14 << 5 | 13,  # ldrh w13, [x15], #2 ; strh w13, [x14], #2
+            0x51000400 | 9 << 5 | 9)
+        a.rel("cbzw", name + ".done", 9); a.rel("b", name + ".copy")
+        a.label(name + ".done")
+        a.w(DMB, 0x11000400 | 12 << 5 | 12, str_w(12, 11, 0))      # even again: ready
+        a.label(name + ".end")
+        a.w(insn); a.rel("b", va + 4)
     return a.assemble(), a.labels
 
 
@@ -165,13 +190,17 @@ def patch(so, bidi_path):
     assert e.word(PRINT) == PRINT_INSN, "NGUIText.Print moved"
     for va in TMP_SITES.values():
         assert e.word(va) == TMP_INSN, "TMP_Text moved"
+    for name, (va, insn, _) in SPEAK.items():
+        assert e.word(va) == insn, name + " moved"
+    bss = max(s[3] + s[6] for s in e.seg)
+    assert bss <= SPEECH and SPEECH + 12 + 1600 <= -(-bss // 4096) * 4096, "no spare room after .bss"
     code, bidi = go_code(bidi_path)
     hooks, labels = build(code, bidi)
     blob = code + hooks
     room = CAVE_END - CAVE
     assert len(blob) <= room, (len(blob), room)
     e.put(CAVE, blob + struct.pack("<I", BRK) * ((room - len(blob)) // 4))
-    for va, lab in [(PRINT, "Print")] + [(v, k) for k, v in TMP_SITES.items()]:
+    for va, lab in [(PRINT, "Print")] + [(v, k) for k, v in TMP_SITES.items()] + [(v[0], k) for k, v in SPEAK.items()]:
         e.put(va, struct.pack("<I", 0x14000000 | (labels[lab] - va) // 4 & 0x3FFFFFF))
     return bytes(e.b), labels
 
