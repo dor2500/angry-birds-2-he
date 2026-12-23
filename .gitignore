@@ -1,0 +1,10 @@
+__pycache__/
+*.apk
+*.aab
+*.so
+*.unity3d
+*.jks
+*.keystore
+pass.txt
+work/
+out/
