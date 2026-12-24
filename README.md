@@ -67,3 +67,7 @@ apksigner sign --ks <your keystore> ab2-he-aligned.apk
 הקוד, התרגום והציורים ברישיון MIT. הגופן Rubik ברישיון OFL. ‏Angry Birds הוא סימן מסחרי של Rovio, והפרויקט אינו קשור לחברה ואינו מאושר על ידה.
 
 </div>
+
+## תנאי שימוש ופרטיות | Terms and Privacy
+
+[תנאי שימוש | Terms of Use](TERMS.md) · [מדיניות פרטיות | Privacy Policy](PRIVACY.md)
